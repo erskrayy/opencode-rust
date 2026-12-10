@@ -1,5 +1,4 @@
-//! Resolves the server binary from `OPENCODE_TS_BIN`, the bundled `opencode` beside the client, or `PATH`, in that
-//! order.
+//! Resolves only an explicitly configured or bundled fork server; never an upstream server on PATH.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -13,43 +12,29 @@ pub struct TsCommand {
 
 impl TsCommand {
     /// The variable that names the TypeScript binary.
-    pub const VAR: &str = "OPENCODE_TS_BIN";
+    pub const VAR: &str = "OPENCODE_FORK_TS_BIN";
 
     pub fn from_env() -> Self {
         Self::from_vars(|name| std::env::var_os(name))
     }
 
-    /// `OPENCODE_TS_BIN` (one executable path; an empty value counts as unset), else the `opencode`
-    /// installed beside this executable ([`opencode_util::bundle::server`]), else `opencode`, found on
-    /// `PATH` when it runs. On Windows `opencode` is looked up here, through `PATHEXT`, because
-    /// `Command` finds only `opencode.exe` and npm installs an `opencode.cmd` shim.
+    /// Explicit fork executable, else the fork server beside this executable. Never searches PATH.
     pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Self {
         Self::resolve(var, cfg!(windows), opencode_util::bundle::server())
     }
 
     /// `from_vars` as it runs on Windows when `windows` is set, so tests on other systems reach the lookup,
     /// with `bundled` as the binary beside this executable.
-    pub fn resolve(var: impl Fn(&str) -> Option<OsString>, windows: bool, bundled: Option<PathBuf>) -> Self {
+    pub fn resolve(var: impl Fn(&str) -> Option<OsString>, _windows: bool, bundled: Option<PathBuf>) -> Self {
         if let Some(program) = var(Self::VAR).filter(|program| !program.is_empty()) {
             return Self::new(program);
         }
         if let Some(bundled) = bundled {
             return Self::new(bundled);
         }
-        let found = if windows {
-            var("PATH").and_then(|path| {
-                search(
-                    &path,
-                    var("PATHEXT").as_deref(),
-                    "opencode",
-                    |path| path.is_file(),
-                    |path| std::fs::read_to_string(path).ok(),
-                )
-            })
-        } else {
-            None
-        };
-        Self::new(found.map_or_else(|| "opencode".into(), PathBuf::into_os_string))
+        // A missing bundled binary must fail at its absolute path, rather than resolve an installed server.
+        let executable = std::env::current_exe().expect("current executable path");
+        Self::new(executable.parent().expect("executable parent").join(opencode_util::bundle::SERVER))
     }
 
     pub fn new(program: impl Into<OsString>) -> Self {
@@ -154,10 +139,10 @@ mod tests {
     #[test]
     fn the_variable_wins_and_empty_means_unset() {
         let from = |value: Option<&str>| {
-            TsCommand::from_vars(|name| (name == "OPENCODE_TS_BIN").then_some(value).flatten().map(OsString::from))
+            TsCommand::from_vars(|name| (name == "OPENCODE_FORK_TS_BIN").then_some(value).flatten().map(OsString::from))
         };
-        assert_eq!(from(None).program, "opencode");
-        assert_eq!(from(Some("")).program, "opencode");
+        assert!(Path::new(&from(None).program).is_absolute());
+        assert_eq!(from(None), from(Some("")));
         assert_eq!(from(Some("/x/opencode")).program, "/x/opencode");
         // Expected (the bundled layout): the bundled binary comes after the variable and before `PATH`.
         let path = |name: &str| (name == "PATH").then(|| OsString::from("/usr/bin"));
@@ -228,27 +213,22 @@ mod tests {
         }
     }
 
-    // `Command` runs a found `.cmd` through `cmd.exe /c` and escapes its arguments for it.
-    #[cfg(windows)]
     #[test]
-    fn a_found_cmd_shim_spawns_with_its_arguments() {
-        let dir = opencode_util::temp::tempdir().unwrap();
-        std::fs::write(dir.path().join("opencode"), "#!/bin/sh\n").unwrap();
-        std::fs::write(dir.path().join("opencode.cmd"), "@ECHO off\r\nECHO %*\r\n").unwrap();
-        let ts = TsCommand::resolve(
-            |name| match name {
-                "PATH" => Some(dir.path().into()),
-                "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD;.VBS;.JS".into()),
-                _ => None,
-            },
-            true,
-            None,
-        );
-        assert_eq!(ts.program, dir.path().join("opencode.cmd"));
-        let command = ts.with(&["serve", "--stdio", "a b"]);
-        let output = std::process::Command::new(&command[0]).args(&command[1..]).output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "serve --stdio \"a b\"");
+    fn inherited_upstream_binary_and_path_are_never_selected() {
+        for windows in [false, true] {
+            let command = TsCommand::resolve(
+                |name| match name {
+                    "OPENCODE_TS_BIN" => Some("/upstream/opencode".into()),
+                    "PATH" => Some("/upstream".into()),
+                    _ => None,
+                },
+                windows,
+                None,
+            );
+            assert!(Path::new(&command.program).is_absolute());
+            assert_eq!(Path::new(&command.program).file_name().unwrap(), opencode_util::bundle::SERVER);
+            assert_ne!(command.program, "/upstream/opencode");
+        }
     }
 
     #[test]

@@ -1,0 +1,9 @@
+{
+  "extends": "../../packages/cli/tsconfig.json",
+  "compilerOptions": {
+    "typeRoots": ["../../packages/cli/node_modules/@types"],
+    "noEmit": true
+  },
+  "include": ["./*.ts"],
+  "references": [{ "path": "../../packages/core" }]
+}

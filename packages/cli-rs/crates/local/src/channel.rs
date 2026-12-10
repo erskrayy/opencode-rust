@@ -4,9 +4,8 @@ use std::ffi::OsString;
 
 use crate::lock;
 
-/// The channel when `OPENCODE_CHANNEL` is not set. It shares `service.json` and port `0xC0DE` with
-/// `dev`, `beta`, and `next`, so it finds a released client's service.
-pub const DEFAULT: &str = "latest";
+/// The fork channel; it never shares the upstream service registration or default port.
+pub const DEFAULT: &str = "rust-fork";
 
 /// The channel and the TUI storage channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,7 +21,7 @@ impl Channels {
         Self::from_vars(|name| std::env::var_os(name))
     }
 
-    /// `OPENCODE_CHANNEL` defaults to `latest`. `OPENCODE_TUI_CHANNEL` overrides it for storage only.
+    /// `OPENCODE_CHANNEL` defaults to `rust-fork`. `OPENCODE_TUI_CHANNEL` overrides it for storage only.
     pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Self {
         let set =
             |name: &str| var(name).filter(|value| !value.is_empty()).map(|value| value.to_string_lossy().into_owned());
@@ -111,13 +110,13 @@ mod tests {
 
     #[test]
     fn channel_from_env() {
-        assert_eq!(channels(&[]), Channels { channel: "latest".into(), storage: "latest".into() });
+        assert_eq!(channels(&[]), Channels { channel: "rust-fork".into(), storage: "rust-fork".into() });
         assert_eq!(
             channels(&[("OPENCODE_CHANNEL", "oc-x"), ("OPENCODE_TUI_CHANNEL", "dev")]),
             Channels { channel: "oc-x".into(), storage: "dev".into() }
         );
         assert_eq!(channels(&[("OPENCODE_CHANNEL", "beta")]).storage, "beta");
-        assert_eq!(channels(&[("OPENCODE_CHANNEL", "")]).channel, "latest");
+        assert_eq!(channels(&[("OPENCODE_CHANNEL", "")]).channel, "rust-fork");
         assert_eq!(filename("a b/ü😀"), "service-a-b----.json");
     }
 }

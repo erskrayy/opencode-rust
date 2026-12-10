@@ -11,26 +11,20 @@ pub fn run(_context: &Context, _args: &UpgradeArgs) -> error::Result<()> {
     Err(crate::output::Exit(1).into())
 }
 
-/// What `upgrade` says in a build of `version`.
-fn message(version: &str) -> &'static str {
-    if version == "local" {
-        return "This opencode-native is a source build; rebuild it to update it.\n\
-                `opencode upgrade` updates a separate TypeScript install, not this one.\n";
-    }
-    "opencode-native does not update itself. Download the newest release whose tag starts with cli-rs-v from\n\
-     https://github.com/anomalyco/opencode/releases and replace this one's whole folder, opencode-native and the\n\
-     opencode beside it.\n\
-     `opencode upgrade` updates a separate TypeScript install, not this one.\n"
+/// Upstream installers must never be invoked for this fork.
+fn message(_version: &str) -> &'static str {
+    "upgrade is disabled in this source fork; rebuild the fork checkout explicitly.\n"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Expected (native-upgrade): a release says where the next one is; a source build is rebuilt.
     #[test]
-    fn upgrade_says_how_this_build_is_updated() {
-        assert!(message("local").starts_with("This opencode-native is a source build; rebuild it"));
-        assert!(message("0.1.0").contains("https://github.com/anomalyco/opencode/releases"));
+    fn upgrade_never_recommends_an_upstream_installer() {
+        for version in ["local", "0.1.0"] {
+            assert!(message(version).contains("disabled in this source fork"));
+            assert!(!message(version).contains("opencode upgrade"));
+        }
     }
 }

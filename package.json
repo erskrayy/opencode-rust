@@ -7,6 +7,8 @@
   "type": "module",
   "packageManager": "bun@1.4.4",
   "scripts": {
+    "fork": "bun run script/fork/cli.ts",
+    "fork:build": "bun run --cwd packages/cli-rs cargo build --release --bin opencode-native -j 1 --config 'profile.release.package.opencode-tui.opt-level=1' --config 'profile.release.package.opencode-tui.codegen-units=256'",
     "dev": "bun run --cwd packages/cli src/index.ts",
     "dev:live": "sh -c 'OPENCODE_TUI_CHANNEL=dev OPENCODE_PASSWORD=\"$(opencode service get password)\" exec bun run dev \"$@\" --server \"$(opencode service status)\"' --",
     "dev:vite": "bun run --cwd packages/cli --conditions=browser dev/vite.ts",

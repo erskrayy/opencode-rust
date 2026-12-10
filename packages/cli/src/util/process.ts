@@ -7,7 +7,7 @@ export function selfCommand() {
   if (runtime !== "bun" && runtime !== "node" && runtime !== "nodejs") return [process.execPath]
   if (!entrypoint) throw new Error("Failed to resolve CLI entrypoint")
   if (runtime === "node" || runtime === "nodejs") return [process.execPath, ...nodeFlags(), entrypoint]
-  return [process.execPath, entrypoint]
+  return [process.execPath, ...bunFlags(), entrypoint]
 }
 
 function nodeFlags() {
@@ -25,4 +25,21 @@ function nodeFlags() {
     if (arg === "--no-warnings" || arg.startsWith("--disable-warning=")) return [arg]
     return []
   })
+}
+
+function bunFlags() {
+  const flags: string[] = []
+  for (let index = 0; index < process.execArgv.length; index++) {
+    const arg = process.execArgv[index]!
+    if (arg === "--preload") {
+      const module = process.execArgv[index + 1]
+      if (module && !module.startsWith("-")) {
+        flags.push(arg, module)
+        index++
+      }
+    } else if (arg.startsWith("--preload=") && arg.length > "--preload=".length) {
+      flags.push(arg)
+    }
+  }
+  return flags
 }

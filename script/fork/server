@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+FORK_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+export OPENCODE_DISABLE_AUTOUPDATE=1
+export OPENCODE_DISABLE_MODELS_FETCH=1
+exec bun --preload "$FORK_ROOT/packages/cli/node_modules/@opentui/solid/scripts/preload.js" "$FORK_ROOT/packages/cli/src/index.ts" "$@"

@@ -48,7 +48,7 @@ pub struct Env {
     pub channel: Option<String>,
     /// `OPENCODE_PRINT_LOGS=1`, which `--print-logs` sets.
     pub print_logs: bool,
-    /// `OPENCODE_TS_BIN`, the TypeScript binary that serves.
+    /// `OPENCODE_FORK_TS_BIN`, the TypeScript binary that serves.
     pub ts_bin: Option<String>,
 }
 
@@ -82,7 +82,7 @@ impl Env {
         self.ts_with(|name| std::env::var_os(name), cfg!(windows), opencode_util::bundle::server())
     }
 
-    /// `ts_bin` stands in for `OPENCODE_TS_BIN`; `PATH` and `PATHEXT` come from `var`; `bundled` is the binary
+    /// `ts_bin` stands in for `OPENCODE_FORK_TS_BIN`; `PATH` and `PATHEXT` come from `var`; `bundled` is the binary
     /// beside this executable.
     fn ts_with(
         &self,
@@ -515,42 +515,24 @@ mod tests {
         let (result, _) = run(Server::default(), missing_ts(), options(None)).await;
         let text = message(result);
         assert!(text.starts_with("Failed to start server: /nonexistent/opencode-ts: "), "{text}");
-        assert!(text.contains("OPENCODE_TS_BIN"), "{text}");
+        assert!(text.contains("OPENCODE_FORK_TS_BIN"), "{text}");
     }
 
-    // The Windows runner after `npm install -g`: its prefix holds the sh shim `opencode` and `opencode.cmd`, which
-    // runs the package's `.exe`. Without `OPENCODE_TS_BIN` the service and standalone server start that `.exe`, or
-    // the `.cmd` when it names none.
     #[test]
-    fn without_the_variable_windows_finds_the_npm_shim_on_path() {
-        let dir = opencode_util::temp::tempdir().unwrap();
-        let prefix = dir.path();
-        // The shim's `\` separators become the host's: what `cmd.exe` runs, not a `/` path.
-        let exe = prefix.join(["node_modules", "@opencode", "cli", "bin", "opencode.exe"].iter().collect::<PathBuf>());
-        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::write(&exe, "MZ").unwrap();
-        std::fs::write(
-            prefix.join("opencode"),
-            "#!/bin/sh\nexec \"$basedir/node_modules/@opencode/cli/bin/opencode.exe\" \"$@\"\n",
-        )
-        .unwrap();
-        std::fs::write(prefix.join("opencode.cmd"), "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe\"   %*\r\n").unwrap();
-        let path = format!("C:\\Windows\\system32;{}", prefix.display());
+    fn upstream_path_cannot_supply_a_server() {
         let var = |name: &str| match name {
-            "PATH" => Some(path.clone().into()),
-            "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL".into()),
+            "PATH" => Some("/upstream/bin".into()),
+            "OPENCODE_TS_BIN" => Some("/upstream/bin/opencode".into()),
             _ => None,
         };
-        let ts = |env: &Env| env.ts_with(var, true, None).program;
-        assert_eq!(ts(&Env::default()), exe.as_os_str());
-        std::fs::remove_file(&exe).unwrap();
-        assert_eq!(ts(&Env::default()), prefix.join("opencode.cmd").as_os_str());
-        assert_eq!(ts(&missing_ts()), "/nonexistent/opencode-ts");
-        assert_eq!(Env::default().ts_with(var, false, None).program, "opencode");
-        // Expected (the bundled layout): the binary beside the client wins over the shim on `PATH`, not over the variable.
-        let bundled = || Some(PathBuf::from("C:\\oc\\opencode.exe"));
-        assert_eq!(Env::default().ts_with(var, true, bundled()).program, "C:\\oc\\opencode.exe");
-        assert_eq!(missing_ts().ts_with(var, true, bundled()).program, "/nonexistent/opencode-ts");
+        for windows in [false, true] {
+            let command = Env::default().ts_with(var, windows, None);
+            assert!(std::path::Path::new(&command.program).is_absolute());
+            assert_eq!(std::path::Path::new(&command.program).file_name().unwrap(), opencode_util::bundle::SERVER);
+            assert_eq!(missing_ts().ts_with(var, windows, None).program, "/nonexistent/opencode-ts");
+        }
+        let bundled = Some(PathBuf::from("/fork/opencode-fork-server"));
+        assert_eq!(Env::default().ts_with(var, false, bundled).program, "/fork/opencode-fork-server");
     }
 
     const OTHER: &str = "http://127.0.0.1:4097/api/info";
@@ -633,7 +615,7 @@ mod tests {
     async fn invalid_service_config_fails_resolve_while_server_and_standalone_ignore_it() {
         let dir = opencode_util::temp::tempdir().unwrap();
         let paths = paths(dir.path());
-        let file = paths.config.join("service.json");
+        let file = paths.config.join(opencode_local::channel::filename(opencode_local::channel::DEFAULT));
         let raw = r#"{"port":"4096"}"#;
         std::fs::write(&file, raw).unwrap();
 

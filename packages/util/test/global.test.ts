@@ -27,7 +27,7 @@ describe("global", () => {
     })
 
     expect(result.exitCode, result.stderr.toString()).toBe(0)
-    directories.forEach((directory) => expect(fs.existsSync(path.join(directory, "opencode"))).toBe(false))
+    directories.forEach((directory) => expect(fs.existsSync(path.join(directory, "opencode-rust-fork"))).toBe(false))
     fs.rmSync(root, { recursive: true, force: true })
   })
 
@@ -68,6 +68,8 @@ describe("global", () => {
       cwd: path.join(import.meta.dir, ".."),
       env: {
         ...process.env,
+        OPENCODE_CONFIG_DIR: path.join(root, "upstream-config"),
+        OPENCODE_FORK_CONFIG_DIR: undefined,
         XDG_DATA_HOME: directories[0],
         XDG_CACHE_HOME: directories[1],
         XDG_CONFIG_HOME: directories[2],
@@ -83,17 +85,19 @@ describe("global", () => {
     expect(result.exitCode, result.stderr.toString()).toBe(0)
     // The layer canonicalizes through the native realpath, which on Windows also expands 8.3 short
     // names such as RUNNER~1 that the JavaScript realpathSync leaves in place.
-    expect(result.stdout.toString()).toBe(fs.realpathSync.native(path.join(directories[4], "opencode")))
+    expect(result.stdout.toString()).toBe(fs.realpathSync.native(path.join(directories[4], "opencode-rust-fork")))
     const created = [
-      path.join(directories[0], "opencode"),
-      path.join(directories[1], "opencode", "bin"),
-      path.join(directories[2], "opencode"),
-      path.join(directories[3], "opencode"),
-      path.join(directories[0], "opencode", "log"),
-      path.join(directories[0], "opencode", "repos"),
-      path.join(directories[4], "opencode"),
+      path.join(directories[0], "opencode-rust-fork"),
+      path.join(directories[1], "opencode-rust-fork", "bin"),
+      path.join(directories[2], "opencode-rust-fork"),
+      path.join(directories[3], "opencode-rust-fork"),
+      path.join(directories[0], "opencode-rust-fork", "log"),
+      path.join(directories[0], "opencode-rust-fork", "repos"),
+      path.join(directories[4], "opencode-rust-fork"),
     ]
     created.forEach((directory) => expect(fs.statSync(directory).isDirectory()).toBe(true))
+    expect(fs.existsSync(path.join(root, "upstream-config"))).toBe(false)
+    directories.forEach((directory) => expect(fs.existsSync(path.join(directory, "opencode"))).toBe(false))
     fs.rmSync(root, { recursive: true, force: true })
   })
 })

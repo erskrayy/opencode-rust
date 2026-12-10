@@ -279,7 +279,7 @@ async fn started_elsewhere(
 fn spawn_error(command: &[OsString], error: &std::io::Error) -> String {
     let program = command.first().map(|program| program.to_string_lossy().into_owned()).unwrap_or_default();
     format!(
-        "Failed to start server: {program}: {error}. Install opencode or set {} to the TypeScript opencode binary.",
+        "Failed to start server: {program}: {error}. Install the fork server or set {} to the fork server executable.",
         TsCommand::VAR
     )
 }

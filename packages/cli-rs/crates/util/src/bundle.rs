@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::path::realpath;
 
 /// The bundled TypeScript binary's file name.
-pub const SERVER: &str = if cfg!(windows) { "opencode.exe" } else { "opencode" };
+pub const SERVER: &str = if cfg!(windows) { "opencode-fork-server.exe" } else { "opencode-fork-server" };
 
 /// The TypeScript binary beside this executable, when there is one ([`beside`]).
 pub fn server() -> Option<PathBuf> {
