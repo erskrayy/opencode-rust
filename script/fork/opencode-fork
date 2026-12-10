@@ -3,4 +3,5 @@ set -eu
 # Linux source-checkout launcher; resolve the symlink installed in ~/.local/bin.
 FORK_SCRIPT=$(readlink -f -- "$0")
 FORK_ROOT=$(CDPATH= cd -- "$(dirname -- "$FORK_SCRIPT")/../.." && pwd)
-exec bun "$FORK_ROOT/script/fork/cli.ts" "$@"
+. "$FORK_ROOT/script/fork/runtime.sh"
+exec "$OPENCODE_FORK_BUN" "$FORK_ROOT/script/fork/cli.ts" "$@"

@@ -184,6 +184,7 @@ async function main(args: string[]) {
       stderr: "inherit",
       env: {
         ...process.env,
+        OPENCODE_FORK_BUN: process.execPath,
         OPENCODE_FORK_CONFIG_DIR: directory,
         OPENCODE_FORK_TS_BIN: path.join(root, "script/fork/server"),
         OPENCODE_DISABLE_AUTOUPDATE: "1",
