@@ -32,7 +32,7 @@ import {
   type Finish,
   ToolChoice,
   Usage,
-  type LanguageModelNativeOptions,
+  type NativeOptionsOf,
   type GenerationOptionsFields,
   type LLMRequest,
   type ToolEntryInput,
@@ -66,6 +66,7 @@ export type LoopTools = ReadonlyArray<ExecutableTool | ToolEntryInput>
  * The names a request's `toolChoice` may force: the literal name of each `tool(...)`, or any string when a tool's name
  * is not known statically (raw definitions, dynamic arrays).
  */
+// `Tool<any, any>` matches tools of any schemas.
 export type ToolNames<Tools> =
   Tools extends ReadonlyArray<infer Entry> ? (Entry extends Tool<any, any, infer Name> ? Name : string) : string
 
@@ -88,7 +89,7 @@ interface TextRequestFields<
   Model extends LanguageModel,
   Tools extends RequestTools = RequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> extends BaseRequest<Model, NoInfer<LanguageModelNativeOptions<Model>>>,
+> extends BaseRequest<Model, NoInfer<NativeOptionsOf<Model>>>,
     GenerationOptionsFields {
   readonly system?: string | SystemPart | ReadonlyArray<SystemPart>
   /**
@@ -109,7 +110,7 @@ interface TextRequestFields<
  * An Effect Schema or a Standard Schema (Zod, Valibot, ArkType) decodes and types `object`; a raw JSON Schema leaves it
  * `unknown`. A Standard Schema must also implement Standard JSON Schema, as tool inputs must.
  */
-export type OutputSchema = ToolSchema<any> | StandardSchemaV1 | JsonSchema.JsonSchema
+export type OutputSchema = ToolSchema<unknown> | StandardSchemaV1 | JsonSchema.JsonSchema
 
 export type OutputType<S extends OutputSchema> = S extends Schema.Top
   ? Schema.Schema.Type<S>

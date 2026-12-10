@@ -5,6 +5,7 @@ import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./em
 import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
 import type { JobOptions } from "./generation.js"
 import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
+import { MediaIO } from "./media-io.js"
 import { Media } from "./promise-media.js"
 import { WebSocket } from "./promise-websocket.js"
 import { WebSocketSource } from "./promise-websocket-source.js"
@@ -126,15 +127,17 @@ const abortable = <A, E, R>(effect: Effect.Effect<A, E, R>, signal: AbortSignal 
       )
 
 const make = (options: ClientOptions = {}) => {
-  const runtime = ManagedRuntime.make(clientLayer(options))
+  // Made on first use, so importing the default client makes no runtime.
+  let made: ManagedRuntime.ManagedRuntime<Services, never> | undefined
+  const runtime = () => (made ??= ManagedRuntime.make(clientLayer(options)))
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
-    runtime.runPromise(abortable(scoped(effect, options?.middleware), options?.signal))
+    runtime().runPromise(abortable(scoped(effect, options?.middleware), options?.signal))
 
   const iterate = <A, E>(stream: Stream.Stream<A, E, Services>, options?: RunOptions): AsyncIterable<A> =>
     Stream.toAsyncIterable(
       Stream.unwrap(
-        runtime.contextEffect.pipe(
+        runtime().contextEffect.pipe(
           Effect.map((context): Stream.Stream<A, unknown> => {
             const signal = options?.signal
             const events = scoped(stream, options?.middleware)
@@ -240,15 +243,15 @@ const make = (options: ClientOptions = {}) => {
 
   return {
     /** Decoded asset bytes, downloading `url` sources through the executor. */
-    bytes: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.bytes(), options),
-    base64: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.base64(), options),
+    bytes: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.bytes(asset), options),
+    base64: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.base64(asset), options),
     /** The asset as a `data:<mediaType>;base64,` URL, downloading `url` sources like `bytes`. */
-    dataUrl: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.dataUrl(), options),
+    dataUrl: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.dataUrl(asset), options),
     /** Yields the asset's bytes as they download; inline sources yield their bytes at once. */
-    chunks: (asset: Media.Asset, options?: AssetRunOptions) => iterate(asset.stream(), options),
+    chunks: (asset: Media.Asset, options?: AssetRunOptions) => iterate(MediaIO.chunks(asset), options),
     /** Pull a `url` asset into owned bytes before the provider URL expires. */
-    materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.materialize(), options),
-    /** Read a file into an asset like `Media.file`: sniffed media type, then the extension's. */
+    materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.materialize(asset), options),
+    /** Read a file into an asset: sniffed media type, then the extension's. */
     file: async (path: string, options?: Media.AssetOptions & AssetRunOptions) => {
       const { readFile } = await import("node:fs/promises")
       return run(
@@ -264,7 +267,7 @@ const make = (options: ClientOptions = {}) => {
         { signal: options?.signal },
       )
     },
-    /** Write an asset's bytes like `Media.write`: streamed through a temporary file that replaces `path` on success. */
+    /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
     write: async (asset: Media.Asset, path: string, options?: AssetRunOptions) => {
       const { open, rename, rm } = await import("node:fs/promises")
       options?.signal?.throwIfAborted()
@@ -272,7 +275,7 @@ const make = (options: ClientOptions = {}) => {
       try {
         const file = await open(temporary, "w")
         try {
-          for await (const chunk of iterate(asset.stream(), options)) await file.write(chunk)
+          for await (const chunk of iterate(MediaIO.chunks(asset), options)) await file.write(chunk)
         } finally {
           await file.close()
         }
@@ -407,7 +410,7 @@ const make = (options: ClientOptions = {}) => {
       cancel: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
         run(Transcription.cancel(model, id, options), options),
     },
-    dispose: () => runtime.dispose(),
+    dispose: async () => made?.dispose(),
   }
 }
 
@@ -449,7 +452,7 @@ export const tool = <
   config: ToolOptions<
     Input,
     Success,
-    (input: ToolInputType<Input>, context: Partial<ToolExecuteContext> & { signal: AbortSignal }) => Result,
+    (input: ToolInputType<Input>, context: ToolExecuteContext & { readonly signal: AbortSignal }) => Result,
     Name
   >,
 ) => {
@@ -465,8 +468,8 @@ export const tool = <
   )
 }
 
-/** Default client over `fetch`; the runtime builds its layer on first use and holds nothing to dispose. */
-export const ai: Omit<Client, "dispose"> = make()
+/** Default client over `fetch`; its runtime is made on first use and holds nothing to dispose. */
+export const ai: Omit<Client, "dispose"> = /* @__PURE__ */ make()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"
 export { Media, WebSocket }
