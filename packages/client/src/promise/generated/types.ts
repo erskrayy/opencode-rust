@@ -3259,6 +3259,7 @@ export type AutomationInfo = {
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  timeout?: AutomationDuration
   running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
@@ -5328,6 +5329,7 @@ export type ExperimentalAutomationCreateInput = {
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }
   readonly expires?: string | undefined
+  readonly timeout?: string | undefined
 }
 
 export type ExperimentalAutomationCreateOutput = { data: AutomationInfo }["data"]
