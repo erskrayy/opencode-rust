@@ -415,6 +415,9 @@ ${saved.state.task}`,
                     turns: [],
                   }),
                   original: { agent: selected.id, model, permissions: [...(session.permissions ?? [])] },
+                  baseline: (yield* sessions.context(sessionID))
+                    .filter((message) => message.metadata?.source !== "council-status")
+                    .map((message) => message.id),
                   locked: false,
                   executionStarted: false,
                 }

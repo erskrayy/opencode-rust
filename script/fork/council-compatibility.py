@@ -500,6 +500,36 @@ def main():
         # Drain fixture disconnects and confirm cancelled completions cannot launch critique.
         time.sleep(0.2)
         result["native_interrupt_prevents_later_rounds"] = len(captures) == before_interrupt + 2
+
+        # A fresh discussion in the same chat inherits completed earlier councils,
+        # while simultaneous proposals still cannot observe their current siblings.
+        followup_session = create_session("Offline council completed-history follow-up")
+        followup_id = followup_session["id"]
+        followup_route = f"/api/session/{followup_id}"
+        before_followup = len(captures)
+        for discussion_index in range(2):
+            request("POST", followup_route + "/command", {
+                "name": "council", "text": f"Discuss safe fixture options, discussion {discussion_index + 1}."})
+            expected_calls = before_followup + (discussion_index + 1) * 5
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                followup_saved = saved_envelope(followup_id)
+                if (len(captures) >= expected_calls
+                    and followup_saved.get("state", {}).get("status") == "complete"
+                    and not followup_saved.get("locked")):
+                    break
+                time.sleep(0.02)
+            else:
+                raise RuntimeError("The same-chat council follow-up did not finish")
+        prior_plan_token = f"COUNCIL_RESPONSE_{before_followup + 5}"
+        followup_proposals = captures[before_followup + 5:before_followup + 7]
+        current_proposal_tokens = [f"COUNCIL_RESPONSE_{number}" for number in [before_followup + 6, before_followup + 7]]
+        result["same_chat_followup_inherits_completed_plan"] = len(followup_proposals) == 2 and all(
+            prior_plan_token in json.dumps(item["body"]) for item in followup_proposals)
+        result["same_chat_followup_proposals_still_independent"] = all(
+            all(token not in json.dumps(item["body"]) for token in current_proposal_tokens)
+            for item in followup_proposals)
+        result["same_chat_two_councils_exactly_ten_calls"] = len(captures) == before_followup + 10
         result["pass"] = (result["discussion_request_count"] == 5
             and sorted(result["model_sequence"][:2]) == ["model-A", "model-B"]
             and sorted(result["model_sequence"][2:4]) == ["model-A", "model-B"]
@@ -521,7 +551,9 @@ def main():
                 "settings_restored_after_stopped_restart", "preresume_notices_no_model_calls",
                 "resumed_partial_without_repeating_first_turn", "settings_restored_after_resume",
                 "native_interrupt_accepted", "native_interrupt_restores_after_cancellation", "native_interrupt_finishes_all_streams",
-                "native_interrupt_no_queued_work", "native_interrupt_prevents_later_rounds"])
+                "native_interrupt_no_queued_work", "native_interrupt_prevents_later_rounds",
+                "same_chat_followup_inherits_completed_plan", "same_chat_followup_proposals_still_independent",
+                "same_chat_two_councils_exactly_ten_calls"])
             and result["native_assistant_replies"] >= 5)
     except Exception as error:
         result.update({"pass": False, "error": str(error)[:250]})

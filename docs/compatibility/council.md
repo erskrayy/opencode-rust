@@ -26,6 +26,7 @@ Assertions cover:
 - Concurrent start commands create one run; concurrent execute commands dispatch one execution turn and reject the other request.
 - Stopping A midstream preserves a completed B proposal, even though B is not a schedule prefix. After restart, resume runs only A’s missing proposal, then the parallel critique round and synthesis.
 - Original agent, model variant and session permissions are restored after completion, cancellation, restart and resumed completion.
+- Two completed councils in one chat make exactly ten mock provider requests. Both second-discussion proposals inherit the first discussion’s final plan while excluding each other’s current answers.
 
 The printed JSON contains model sequence and boolean assertions, without full system prompts or production data. A nonzero exit indicates failure. Fake SSE frames are split across writes, and each response uses multiple text deltas.
 
