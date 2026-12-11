@@ -59,6 +59,7 @@ const activeSessions = new Set<Session.ID>()
 const execution = Layer.succeed(
   SessionExecution.Service,
   SessionExecution.Service.of({
+    runTask: (_, task) => task,
     active: Effect.sync(() => new Set(activeSessions)),
     isActive: (sessionID) => Effect.sync(() => activeSessions.has(sessionID)),
     resume: (sessionID) =>

@@ -64,6 +64,7 @@ let duringWake: Effect.Effect<void> = Effect.void
 const execution = Layer.succeed(
   SessionExecution.Service,
   SessionExecution.Service.of({
+    runTask: (_, task) => task,
     active: Effect.sync(() => new Set()),
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,

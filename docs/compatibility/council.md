@@ -8,11 +8,15 @@ python3 script/fork/council-compatibility.py
 
 The harness starts the source backend in a separate network namespace. Only loopback is available; production `/home` and `/etc` are hidden, and the subprocess environment is constructed without production credentials. The checkout and its installed dependencies are mounted read-only. No paid model API is contacted.
 
-Two local fixtures have separate provider IDs, model IDs and URL prefixes. A uses Responses; B uses Chat Completions, matching the different protocol families used by the selected Xingchi and OpenRouter adapters. The harness creates real sessions, opens the native SSE event feed, and invokes the registered `council` command through the existing session HTTP API. With two participants, one critique round and the first participant as synthesizer, the expected sequence is A → B → A → B → A.
+Two local fixtures have separate provider IDs, model IDs and URL prefixes. A uses Responses; B uses Chat Completions, matching the different protocol families used by the selected Xingchi and OpenRouter adapters. The harness creates real sessions, opens the native SSE event feed, and invokes the registered `council` command through the existing session HTTP API. With two participants, one critique round and the first participant as synthesizer, the expected rounds are (A ∥ B) → (A ∥ B) → A. Arrival order inside each parallel round is intentionally unspecified.
 
 Assertions cover:
 
-- Previous native assistant responses appear in later participants' model input.
+- Both proposal requests start while both fixture responses are paused; the first round has independent inputs.
+- Completing just one proposal checkpoints that member but does not start the critique round.
+- Each critique sees both proposals and neither sibling critique; synthesis sees all four completed answers.
+- Discussion requests contain no `MAXIMUM STEPS REACHED` assistant injection.
+- Each provider request produces exactly one native Step usage record; usage is not duplicated through child sessions.
 - All five discussion responses are persisted as assistant messages in the same session and produce live text events.
 - Discussion requests expose no tools, even when the session initially has an allow-all permission rule.
 - The project fixture is unchanged and discussion stops without automatically starting implementation.
@@ -20,12 +24,12 @@ Assertions cover:
 - A separate explicit `execute` command starts another native turn with tools available again.
 - Help/status before a run, while a response is paused after its first SSE delta, and before resume do not add model calls.
 - Concurrent start commands create one run; concurrent execute commands dispatch one execution turn and reject the other request.
-- Stopping the second participant midstream prevents later participants, preserving the first completed turn. After backend restart, resume continues B → A → B → A without repeating that first turn.
+- Stopping A midstream preserves a completed B proposal, even though B is not a schedule prefix. After restart, resume runs only A’s missing proposal, then the parallel critique round and synthesis.
 - Original agent, model variant and session permissions are restored after completion, cancellation, restart and resumed completion.
 
 The printed JSON contains model sequence and boolean assertions, without full system prompts or production data. A nonzero exit indicates failure. Fake SSE frames are split across writes, and each response uses multiple text deltas.
 
-Verified on 2026-12-11: **PASS**, including mixed Responses/Chat history conversion and all assertions above. Five native assistant replies followed A → B → A → B → A across distinct protocol endpoints. All discussion requests had zero tools despite an initial allow-all session policy.
+Verified on 2026-12-11: **PASS** for (A ∥ B) → (A ∥ B) → A across distinct Responses/Chat endpoints. Both proposals started before either completed; finishing one alone did not start critique. Both native assistant streams stayed open concurrently, each critique received the complete prior round only, and each provider request produced one native usage record. Stop/restart/resume preserved B’s completed proposal and did not repeat it. No discussion request contained tools or `MAXIMUM STEPS REACHED`.
 
 This verifies the real backend/session/command integration with mocked providers. It does not verify a paid provider, provider-specific authorization, keyboard interaction in the Rust TUI, provider pricing, or a hard limit on physical HTTP attempts. Council logical-turn limits are distinct from transport-level behavior.
 

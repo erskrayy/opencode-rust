@@ -240,7 +240,8 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
           return
         }
         const currentAssistant = yield* adapter.getCurrentAssistant()
-        if (currentAssistant) {
+        // Parallel Council siblings complete independently, rather than superseding one another.
+        if (currentAssistant && event.metadata?.councilParallel !== true) {
           yield* adapter.updateAssistant(
             produce(currentAssistant, (draft) => {
               draft.retry = undefined

@@ -11,7 +11,7 @@ pub fn show(local: &Rc<Local>) {
                 SelectOption::new(format!("{count} models · {} turns", count * 2 + 1), count)
             }).collect();
             let mut props = SelectProps::new("Council: number of participants", options);
-            props.description = Some("Each proposes and critiques; the leader writes the final plan. No tools during discussion.".into());
+            props.description = Some("Models answer together, wait for the round, then discuss; the leader writes the final plan. No tools during discussion.".into());
             props.on_select = Some(Rc::new(bind!(local, |local, option: &SelectOption<usize>| {
                 participant(&local, option.value, Vec::new());
             })));
@@ -58,7 +58,7 @@ fn leader(local: &Rc<Local>, selected: Vec<Model>) {
             props.description = Some("The leader synthesizes the discussion. Type your task normally; /council stop interrupts it.".into());
             props.on_select = Some(Rc::new(bind!(local, |local, option: &SelectOption<usize>| {
                 let participants: Vec<_> = selected.iter().enumerate().map(|(index, model)| serde_json::json!({
-                    "name": format!("Member {}", index + 1),
+                    "name": format!("{}. {}", index + 1, local.model_info(model).map(|info| info.name).unwrap_or_else(|| model.model_id.clone()).chars().filter(|ch| !ch.is_control()).take(30).collect::<String>()),
                     "providerID": model.provider_id,
                     "modelID": model.model_id,
                 })).collect();

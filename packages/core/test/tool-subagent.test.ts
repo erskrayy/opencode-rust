@@ -103,6 +103,7 @@ const executionNode = makeGlobalNode({
         })
       })
       return SessionExecution.Service.of({
+        runTask: (_, task) => task,
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
         resume: complete,
@@ -993,6 +994,7 @@ describe("SubagentJob cancellation", () => {
       const interrupted = new Set<Session.ID>()
       const claimed = new Set<Session.ID>()
       const execution = SessionExecution.Service.of({
+        runTask: (_, task) => task,
         active: Effect.succeed(new Set<Session.ID>()),
         isActive: () => Effect.succeed(false),
         resume: (sessionID) =>

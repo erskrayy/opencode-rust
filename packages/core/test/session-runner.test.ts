@@ -510,6 +510,7 @@ const layer = Layer.unwrap(
             Effect.sync(() => void state.settlements.push({ sessionID, exit, reason })),
         })
         return SessionExecution.Service.of({
+          runTask: (_, task) => task,
           active: coordinator.active,
           isActive: coordinator.isActive,
           resume: coordinator.run,

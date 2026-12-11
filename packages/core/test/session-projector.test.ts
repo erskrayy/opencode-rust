@@ -648,6 +648,49 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("keeps parallel Council answers open until their own terminal events", () =>
+    Effect.gen(function* () {
+      yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const first = SessionMessage.ID.make("msg_council_first")
+      const second = SessionMessage.ID.make("msg_council_second")
+      const agent = Agent.ID.make("fork-council")
+      for (const assistantMessageID of [first, second])
+        yield* bus.publish(
+          SessionEvent.Step.Started,
+          { sessionID, assistantMessageID, agent, model, started: 0 },
+          { metadata: { councilParallel: true } },
+        )
+      const read = () =>
+        store
+          .messages({ sessionID, order: "asc" })
+          .pipe(Effect.map((messages) => messages.filter((message) => message.type === "assistant")))
+      const pending = yield* read()
+      expect(pending).toHaveLength(2)
+      expect(pending.every((message) => message.time.completed === undefined)).toBe(true)
+      yield* bus.publish(SessionEvent.Step.Ended, {
+        sessionID,
+        assistantMessageID: first,
+        finish: "stop",
+        cost: Money.USD.zero,
+        tokens: { input: 1, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      const after = yield* read()
+      expect(after.find((message) => message.id === first)?.time.completed).toBeDefined()
+      expect(after.find((message) => message.id === second)?.time.completed).toBeUndefined()
+      const ordinary = SessionMessage.ID.make("msg_after_council")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: ordinary,
+        agent: build,
+        model,
+        started: 1,
+      })
+      expect((yield* read()).find((message) => message.id === second)?.time.completed).toBeDefined()
+    }),
+  )
+
   it.effect("projects retry state and clears it at the next step or execution terminal", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()

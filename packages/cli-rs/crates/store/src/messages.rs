@@ -827,7 +827,9 @@ impl State {
             self.message_changed(session, &data.assistant_message_id);
             return;
         }
-        if let Some(current) = transcript.active_assistant() {
+        let council_parallel =
+            event.metadata.as_ref().and_then(|metadata| metadata.get("councilParallel")) == Some(&Value::Bool(true));
+        if !council_parallel && let Some(current) = transcript.active_assistant() {
             current.time.completed = Some(event.created);
             let id = current.id.clone();
             self.message_changed(session, &id);

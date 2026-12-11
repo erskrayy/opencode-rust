@@ -104,6 +104,93 @@ describe("SessionExecution lifecycle", () => {
     expect(SessionExecution.terminal(interrupted, "user")).toEqual({ type: "interrupted", reason: "user" })
   })
 
+  it.effect("custom tasks own the native claim and cancel cleanup without running the default runner", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_custom_task_cancel")
+      yield* seedSessions(database, [sessionID])
+      const entered = yield* Deferred.make<void>()
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      let ordinary = 0
+      let cleaned = false
+      let duplicate = false
+      const context = yield* buildExecution(scope, () =>
+        Effect.sync(() => {
+          ordinary++
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution
+        .runTask(
+          sessionID,
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.ensuring(
+              Effect.sync(() => {
+                cleaned = true
+              }),
+            ),
+          ),
+        )
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(entered)
+      expect(yield* execution.isActive(sessionID)).toBe(true)
+      expect((yield* claims(database))[sessionID]).toBe(true)
+      const rejected = yield* execution
+        .runTask(
+          sessionID,
+          Effect.sync(() => {
+            duplicate = true
+          }),
+        )
+        .pipe(Effect.exit)
+      expect(Exit.isFailure(rejected)).toBe(true)
+      expect(duplicate).toBe(false)
+      expect(yield* execution.interrupt(sessionID)).toBe(true)
+      yield* execution.awaitIdle(sessionID)
+      expect(cleaned).toBe(true)
+      expect((yield* claims(database))[sessionID]).toBe(false)
+      expect(ordinary).toBe(0)
+      yield* execution.resume(sessionID)
+      expect(ordinary).toBe(1)
+    }),
+  )
+
+  it.effect("a wake during a custom task drains ordinary work without replaying the task", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_custom_task_doorbell")
+      yield* seedSessions(database, [sessionID])
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      let ordinary = 0
+      let custom = 0
+      const context = yield* buildExecution(scope, () =>
+        Effect.sync(() => {
+          ordinary++
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      const running = yield* execution
+        .runTask(
+          sessionID,
+          Effect.sync(() => {
+            custom++
+          }).pipe(Effect.andThen(Deferred.succeed(entered, undefined)), Effect.andThen(Deferred.await(release))),
+        )
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(entered)
+      yield* execution.wake(sessionID)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(running)
+      expect(custom).toBe(1)
+      expect(ordinary).toBe(1)
+      expect(yield* execution.isActive(sessionID)).toBe(false)
+      expect((yield* claims(database))[sessionID]).toBe(false)
+    }),
+  )
+
   it.effect("resumes a directly driven child after execution teardown", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

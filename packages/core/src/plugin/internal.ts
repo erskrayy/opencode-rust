@@ -63,6 +63,8 @@ import { Ripgrep } from "../ripgrep.js"
 import { RipgrepBinary } from "../ripgrep/binary.js"
 import { Automation } from "../automation.js"
 import { Session } from "../session.js"
+import { SessionContext } from "../session/context.js"
+import { SessionExecution } from "../session/execution.js"
 import { SessionCompaction } from "../session/compaction.js"
 import { SessionInstructions } from "../session/instructions.js"
 import { SessionSearch } from "../session/search.js"
@@ -136,6 +138,8 @@ import { WarmingPlugin } from "./warming.js"
 import { WellKnownPlugin } from "../wellknown/plugin.js"
 
 const nodes = [
+  SessionContext.node,
+  SessionExecution.node,
   Agent.node,
   // Activation clears the ambient context, so built-ins see the configured build channel only through this.
   App.node,

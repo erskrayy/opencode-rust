@@ -30,6 +30,11 @@ export interface Interface {
     sessionID: SessionSchema.ID,
     options?: { readonly continued?: boolean },
   ) => Effect.Effect<void, SessionRunner.RunError>
+  /** Runs one custom drain under the native lifecycle; refuses to join an already busy Session. */
+  readonly runTask: (
+    sessionID: SessionSchema.ID,
+    task: Effect.Effect<void, SessionRunner.RunError>,
+  ) => Effect.Effect<void, SessionRunner.RunError>
   /** Registers newly recorded work. Repeated wakeups may coalesce. */
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
@@ -149,6 +154,7 @@ export const layer = Layer.effect(
         Reloaded: (result) => drain(sessionID, result.at, promotable),
       })
     })
+    const customTasks = new Map<SessionSchema.ID, Effect.Effect<void, SessionRunner.RunError>>()
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
       started: (sessionID) =>
         reportLifecycle(
@@ -166,7 +172,18 @@ export const layer = Layer.effect(
           }),
         ),
       drain: (sessionID, force, promotable, continued) =>
-        drain(sessionID, continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force }, promotable),
+        Effect.suspend(() => {
+          const task = customTasks.get(sessionID)
+          if (!task)
+            return drain(
+              sessionID,
+              continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force },
+              promotable,
+            )
+          // A doorbell arriving during the task must resume ordinary work, never replay this task.
+          customTasks.delete(sessionID)
+          return task
+        }),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
@@ -216,6 +233,21 @@ export const layer = Layer.effect(
           return interrupted
         }),
       resume: coordinator.run,
+      runTask: (sessionID, task) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            if (customTasks.has(sessionID) || (yield* coordinator.isActive(sessionID)))
+              return yield* Effect.die(new Error(`Session is already running: ${sessionID}`))
+            customTasks.set(sessionID, task)
+            return yield* restore(coordinator.run(sessionID)).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (customTasks.get(sessionID) === task) customTasks.delete(sessionID)
+                }),
+              ),
+            )
+          }),
+        ),
       wake: coordinator.wake,
       awaitIdle: coordinator.awaitIdle,
     })
@@ -249,6 +281,7 @@ export const noopLayer = Layer.succeed(
     active: Effect.succeed(new Set()),
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
+    runTask: (_, task) => task,
     wake: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,

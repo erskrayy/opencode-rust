@@ -861,7 +861,7 @@ impl Inner {
             Mode::Normal => match tui.local.council() {
                 Some(config) => Display {
                     agent: Some(format!("Council · {} models", config["participants"].as_array().map_or(0, Vec::len))),
-                    model: "proposals → critique → plan".into(),
+                    model: "parallel → discuss → plan".into(),
                     provider: String::new(),
                     variant: None,
                     ..display

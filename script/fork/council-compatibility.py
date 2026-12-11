@@ -54,7 +54,9 @@ def main():
     fixture.write_text("COUNCIL_FIXTURE_UNCHANGED\n")
     captures = []
     live_events = []
-    gates = {1: threading.Event()}
+    gates = {1: threading.Event(), 2: threading.Event()}
+    finished_requests = set()
+    model_gates = {}
     capture_lock = threading.Lock()
     restoration_mismatches = []
     paused_requests = set()
@@ -111,9 +113,11 @@ def main():
                     for part in [frame[:13], frame[13:]]:
                         self.wfile.write(part)
                         self.wfile.flush()
-                    if is_delta and number in gates and number not in paused_requests:
+                    gate = gates.get(number) or model_gates.get(body.get("model"))
+                    if is_delta and gate is not None and number not in paused_requests:
                         paused_requests.add(number)
-                        gates[number].wait(30)
+                        gate.wait(30)
+                finished_requests.add(number)
             except (BrokenPipeError, ConnectionResetError):
                 # The native cancellation scenario intentionally closes an in-flight model request.
                 pass
@@ -292,17 +296,44 @@ def main():
             "config": json.loads((config_directory / "council.json").read_text()),
             "task": "Discuss a safe change to fixture.txt. Do not execute it.",
         })})
-        wait_captures(1)
+        # Neither response may finish before both models have started.
+        wait_captures(2)
         wait_paused(1)
+        wait_paused(2)
+        result["proposals_started_concurrently"] = len(captures) == 2 and not finished_requests
+        deadline = time.monotonic() + 10
+        open_replies = []
+        while time.monotonic() < deadline:
+            open_replies = [item for item in request("GET", route + "/message?limit=100").get("data", [])
+                            if item.get("type", item.get("role")) == "assistant"]
+            if len(open_replies) == 2:
+                break
+            time.sleep(0.02)
+        result["parallel_native_replies_remain_open"] = len(open_replies) == 2 and all(
+            item.get("time", {}).get("completed") is None for item in open_replies)
         request("POST", route + "/command", {"name": "council", "text": "status"})
         request("POST", route + "/command", {"name": "council", "text": "help"})
-        result["active_notices_no_immediate_model_calls"] = len(captures) == 1
+        result["active_notices_no_immediate_model_calls"] = len(captures) == 2
+        # Complete the second arriving member first: checkpointing must not require a prefix.
+        gates[2].set()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            partial = saved_envelope(session_id).get("state", {}).get("turns", [])
+            if len(partial) == 1:
+                break
+            time.sleep(0.02)
+        else:
+            raise RuntimeError("The completed parallel member was not checkpointed")
+        request("POST", route + "/command", {"name": "council", "text": "status"})
+        result["critique_waits_for_entire_proposal_round"] = len(captures) == 2 and 1 not in finished_requests
         gates[1].set()
         deadline = time.monotonic() + 60
         transcript = {}
         while time.monotonic() < deadline:
             transcript = request("GET", route + "/message?limit=100")
-            if len(captures) >= 5 and "COUNCIL_RESPONSE_5" in json.dumps(transcript):
+            checkpoint = saved_envelope(session_id)
+            if (len(captures) >= 5 and "COUNCIL_RESPONSE_5" in json.dumps(transcript)
+                and checkpoint.get("state", {}).get("status") == "complete" and not checkpoint.get("locked")):
                 request("POST", f"/api/experimental/session/{session_id}/wait", timeout=10)
                 break
             time.sleep(0.1)
@@ -315,8 +346,20 @@ def main():
             "discussion_request_count": len(discussion),
             "model_sequence": [item["body"].get("model") for item in discussion],
             "endpoint_sequence": [item["path"] for item in discussion],
-            "history_shared": all(f"COUNCIL_RESPONSE_{number}" in json.dumps(discussion[number]["body"])
-                                  for number in range(1, 5)),
+            "proposal_inputs_independent": all(
+                all(f"COUNCIL_RESPONSE_{number}" not in json.dumps(item["body"]) for number in [1, 2])
+                for item in discussion[:2]),
+            "critique_inputs_share_prior_round_only": all(
+                all(f"COUNCIL_RESPONSE_{number}" in json.dumps(item["body"]) for number in [1, 2])
+                and all(f"COUNCIL_RESPONSE_{number}" not in json.dumps(item["body"]) for number in [3, 4])
+                for item in discussion[2:4]),
+            "synthesis_sees_completed_rounds": all(
+                f"COUNCIL_RESPONSE_{number}" in json.dumps(discussion[4]["body"]) for number in [1, 2, 3, 4]),
+            "no_maximum_steps_injection": all("MAXIMUM STEPS REACHED" not in json.dumps(item["body"])
+                                               for item in discussion),
+            "one_native_usage_record_per_request": sum(
+                event.get("type") == "session.step.ended" for event in live_events) == len(discussion)
+                and not any(event.get("type") == "session.usage.recorded" for event in live_events),
             "discussion_has_no_tools": all(not item["body"].get("tools") for item in discussion),
             "fixture_unchanged_before_execute": fixture.read_text() == "COUNCIL_FIXTURE_UNCHANGED\n",
             "native_assistant_replies": sum(item.get("type", item.get("role")) == "assistant"
@@ -358,8 +401,9 @@ def main():
         stopped_id = stopped_session["id"]
         stopped_route = f"/api/session/{stopped_id}"
         before_stop_scenario = len(captures)
-        delayed = before_stop_scenario + 2
-        gates[delayed] = threading.Event()
+        expected_stop_requests = before_stop_scenario + 2
+        stop_gate = threading.Event()
+        model_gates["model-A"] = stop_gate
         def start_once():
             try:
                 request("POST", stopped_route + "/command", {"name": "council", "text": "Discuss a second safe fixture change."})
@@ -371,15 +415,27 @@ def main():
             start_results = list(executor.map(lambda _: start_once(), range(2)))
         result["concurrent_start_exactly_once"] = (start_results.count("accepted") == 1
                                                    and start_results.count("rejected") == 1)
-        wait_captures(delayed)
+        wait_captures(expected_stop_requests)
+        delayed = next(index + 1 for index, item in enumerate(captures)
+                       if index >= before_stop_scenario and item["body"].get("model") == "model-A")
         wait_paused(delayed)
+        completed_member = "model-B"
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if len(saved_envelope(stopped_id).get("state", {}).get("turns", [])) == 1:
+                break
+            time.sleep(0.02)
+        else:
+            raise RuntimeError("A parallel proposal did not complete before cancellation")
         request("POST", stopped_route + "/command", {"name": "council", "text": "stop"}, timeout=15)
-        gates[delayed].set()
+        stop_gate.set()
+        model_gates.pop("model-A", None)
         time.sleep(0.4)
         stopped = saved_envelope(stopped_id)
-        result["stop_prevents_later_participants"] = len(captures) == delayed
+        result["stop_prevents_later_participants"] = len(captures) == expected_stop_requests
         result["partial_turn_saved"] = (stopped.get("state", {}).get("status") == "stopped"
-            and len(stopped.get("state", {}).get("turns", [])) == 1)
+            and len(stopped.get("state", {}).get("turns", [])) == 1
+            and stopped["state"]["turns"][0]["participant"]["modelID"] == completed_member)
         result["settings_restored_after_stop"] = settings_restored(request("GET", stopped_route)["data"])
         stop_backend(process)
         process = start_backend()
@@ -387,7 +443,7 @@ def main():
         result["settings_restored_after_stopped_restart"] = settings_restored(request("GET", stopped_route)["data"])
         request("POST", stopped_route + "/command", {"name": "council", "text": "status"})
         request("POST", stopped_route + "/command", {"name": "council", "text": "help"})
-        result["preresume_notices_no_model_calls"] = len(captures) == delayed
+        result["preresume_notices_no_model_calls"] = len(captures) == expected_stop_requests
         request("POST", stopped_route + "/command", {"name": "council", "text": "resume"})
         deadline = time.monotonic() + 40
         resumed = {}
@@ -396,15 +452,65 @@ def main():
             if resumed.get("state", {}).get("status") in ["complete", "failed"] and not resumed.get("locked"):
                 break
             time.sleep(0.1)
+        continuation = [item["body"].get("model") for item in captures[expected_stop_requests:]]
+        missing_member = "model-B" if completed_member == "model-A" else "model-A"
         result["resumed_partial_without_repeating_first_turn"] = (resumed.get("state", {}).get("status") == "complete"
-            and [item["body"].get("model") for item in captures[delayed:]] == ["model-B", "model-A", "model-B", "model-A"]
+            and len(continuation) == 4 and continuation[0] == missing_member
+            and sorted(continuation[1:3]) == ["model-A", "model-B"] and continuation[3] == "model-A"
             and len(resumed.get("state", {}).get("turns", [])) == 5)
         result["settings_restored_after_resume"] = settings_restored(request("GET", stopped_route)["data"])
+
+        # Esc uses the native interrupt endpoint, not the Council command handler.
+        interrupted_session = create_session("Offline council native interrupt")
+        interrupted_id = interrupted_session["id"]
+        interrupted_route = f"/api/session/{interrupted_id}"
+        before_interrupt = len(captures)
+        interrupt_numbers = [before_interrupt + 1, before_interrupt + 2]
+        for number in interrupt_numbers:
+            gates[number] = threading.Event()
+        request("POST", interrupted_route + "/command", {
+            "name": "council", "text": "Discuss safely; native interruption must stop both streams."})
+        wait_captures(before_interrupt + 2)
+        for number in interrupt_numbers:
+            wait_paused(number)
+        interrupted_response = request("POST", interrupted_route + "/interrupt?resume=false", timeout=15)
+        result["native_interrupt_accepted"] = interrupted_response.get("interrupted") is True
+        # Native interrupt acknowledges acceptance; its contract lets finalizers finish asynchronously.
+        deadline = time.monotonic() + 10
+        interrupted_saved = {}
+        interrupted_replies = []
+        while time.monotonic() < deadline:
+            interrupted_saved = saved_envelope(interrupted_id)
+            interrupted_replies = [item for item in request("GET", interrupted_route + "/message?limit=100").get("data", [])
+                                   if item.get("type", item.get("role")) == "assistant"]
+            if (interrupted_saved.get("state", {}).get("status") == "stopped" and not interrupted_saved.get("locked")
+                and len(interrupted_replies) == 2
+                and all(item.get("time", {}).get("completed") is not None for item in interrupted_replies)):
+                break
+            time.sleep(0.02)
+        interrupted_info = request("GET", interrupted_route)["data"]
+        result["native_interrupt_restores_after_cancellation"] = (
+            interrupted_saved.get("state", {}).get("status") == "stopped"
+            and not interrupted_saved.get("locked") and settings_restored(interrupted_info))
+        result["native_interrupt_finishes_all_streams"] = len(interrupted_replies) == 2 and all(
+            item.get("time", {}).get("completed") is not None for item in interrupted_replies)
+        result["native_interrupt_no_queued_work"] = not request("GET", interrupted_route + "/inbox").get("data")
+        for number in interrupt_numbers:
+            gates[number].set()
+        # Drain fixture disconnects and confirm cancelled completions cannot launch critique.
+        time.sleep(0.2)
+        result["native_interrupt_prevents_later_rounds"] = len(captures) == before_interrupt + 2
         result["pass"] = (result["discussion_request_count"] == 5
-            and result["model_sequence"] == ["model-A", "model-B", "model-A", "model-B", "model-A"]
-            and result["endpoint_sequence"] == ["/a/v1/responses", "/b/v1/chat/completions",
-                "/a/v1/responses", "/b/v1/chat/completions", "/a/v1/responses"]
-            and all(result[key] for key in ["history_shared", "discussion_has_no_tools",
+            and sorted(result["model_sequence"][:2]) == ["model-A", "model-B"]
+            and sorted(result["model_sequence"][2:4]) == ["model-A", "model-B"]
+            and result["model_sequence"][4] == "model-A"
+            and sorted(result["endpoint_sequence"][:2]) == ["/a/v1/responses", "/b/v1/chat/completions"]
+            and sorted(result["endpoint_sequence"][2:4]) == ["/a/v1/responses", "/b/v1/chat/completions"]
+            and result["endpoint_sequence"][4] == "/a/v1/responses"
+            and all(result[key] for key in ["proposals_started_concurrently", "parallel_native_replies_remain_open",
+                "critique_waits_for_entire_proposal_round",
+                "proposal_inputs_independent", "critique_inputs_share_prior_round_only", "synthesis_sees_completed_rounds",
+                "no_maximum_steps_injection", "one_native_usage_record_per_request", "discussion_has_no_tools",
                 "fixture_unchanged_before_execute", "streamed_text_seen", "session_saved",
                 "plan_saved", "same_session_after_restart", "plan_saved_after_restart",
                 "explicit_execute_started", "execute_tools_available", "prestart_notices_no_model_calls",
@@ -413,12 +519,14 @@ def main():
                 "concurrent_start_exactly_once",
                 "stop_prevents_later_participants", "partial_turn_saved", "settings_restored_after_stop",
                 "settings_restored_after_stopped_restart", "preresume_notices_no_model_calls",
-                "resumed_partial_without_repeating_first_turn", "settings_restored_after_resume"])
+                "resumed_partial_without_repeating_first_turn", "settings_restored_after_resume",
+                "native_interrupt_accepted", "native_interrupt_restores_after_cancellation", "native_interrupt_finishes_all_streams",
+                "native_interrupt_no_queued_work", "native_interrupt_prevents_later_rounds"])
             and result["native_assistant_replies"] >= 5)
     except Exception as error:
         result.update({"pass": False, "error": str(error)[:250]})
     finally:
-        for gate in gates.values():
+        for gate in [*gates.values(), *model_gates.values()]:
             gate.set()
         stop_backend(process)
         model_server.shutdown()
@@ -427,7 +535,7 @@ def main():
         result["restoration_mismatches"] = restoration_mismatches
         result["captured_models"] = [item["body"].get("model") for item in captures]
         result["server_error_tail"] = [line for line in log_path.read_text().splitlines()
-                                       if "ERROR" in line or "error:" in line][-8:]
+                                       if "ERROR" in line or "WARN" in line or "error:" in line or "Error" in line][-12:]
         if not result["server_error_tail"]:
             result["server_tail"] = log_path.read_text()[-2500:]
     print(json.dumps(result, indent=2))

@@ -145,6 +145,7 @@ const executionNode = makeGlobalNode({
         })
       })
       return SessionExecution.Service.of({
+        runTask: (_, task) => task,
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
         resume: complete,

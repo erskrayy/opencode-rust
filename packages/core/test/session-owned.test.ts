@@ -99,6 +99,7 @@ const setup = Effect.fnUntraced(function* (options?: {
   const resumes: SessionSchema.ID[] = []
   const wakes: Array<{ sessionID: SessionSchema.ID; pending: SessionMessage.ID[]; enqueued: number }> = []
   const execution = SessionExecution.Service.of({
+    runTask: (_, task) => task,
     active: Effect.succeed(new Set<SessionSchema.ID>()),
     isActive: () => Effect.succeed(false),
     resume: (id) =>
@@ -634,6 +635,7 @@ describe("Session-owned handles", () => {
       })
       const fixture = yield* setup({
         execution: SessionExecution.Service.of({
+          runTask: (_, task) => task,
           active: coordinator.active,
           isActive: coordinator.isActive,
           resume: (id) =>

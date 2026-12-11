@@ -1,6 +1,9 @@
 export * as CouncilPlugin from "./council.js"
 
 import path from "path"
+import { AI } from "@opencode/ai/effect"
+import { SessionContext } from "../session/context.js"
+import { SessionExecution } from "../session/execution.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Permission } from "@opencode/schema/permission"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -13,6 +16,7 @@ import { Council } from "../council.js"
 import { Model } from "../model.js"
 import { Provider } from "../provider.js"
 import { Session } from "../session.js"
+import { streamCouncilTurn } from "./council-stream.js"
 
 const AGENT = Agent.ID.make("fork-council")
 const PREFIX = "session:"
@@ -25,6 +29,7 @@ const Saved = Schema.Struct({
   original: Schema.Struct({ agent: Agent.ID, model: Model.Ref, permissions: Permission.Ruleset }),
   locked: Schema.Boolean,
   executionStarted: Schema.Boolean,
+  baseline: Schema.optional(Schema.Array(Schema.String)),
 })
 
 export interface SavedCouncil {
@@ -32,6 +37,7 @@ export interface SavedCouncil {
   original: { agent: Agent.ID; model: Model.Ref; permissions: Permission.Ruleset }
   locked: boolean
   executionStarted: boolean
+  baseline?: readonly string[]
 }
 
 export function decodeSavedCouncil(value: unknown): SavedCouncil {
@@ -52,12 +58,13 @@ export const Plugin = define({
   id: "fork.council",
   effect: Effect.fn("CouncilPlugin")(function* (ctx) {
     const sessions = yield* Session.Service
+    const execution = yield* SessionExecution.Service
     const bus = yield* Bus.Service
     const agents = yield* Agent.Service
     const models = yield* Model.Service
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
-    const context = yield* Effect.context<never>()
+    const context = yield* Effect.context<AI.Service | Bus.Service | SessionContext.Service>()
     const run = Effect.runPromiseWith(context)
     const jobs = yield* FiberMap.make<Session.ID>()
     const commandLocks = new Map<Session.ID, Semaphore.Semaphore>()
@@ -68,17 +75,7 @@ export const Plugin = define({
       commandLocks.set(sessionID, created)
       return created
     }
-    const active = new Map<
-      Session.ID,
-      {
-        saved: SavedCouncil
-        controller: AbortController
-        token?: string
-        model?: Model.Ref
-        requested: boolean
-      }
-    >()
-
+    const active = new Map<Session.ID, { saved: SavedCouncil; controller: AbortController }>()
     const read = Effect.fn("CouncilPlugin.read")(function* (sessionID: Session.ID) {
       const value = yield* ctx.storage.get(PREFIX + sessionID)
       if (value === undefined) return
@@ -106,6 +103,22 @@ export const Plugin = define({
       if (!saved.locked) return
       yield* sessions.interrupt(sessionID, { resume: false })
       yield* sessions.wait(sessionID)
+      for (const message of yield* sessions.context(sessionID)) {
+        if (
+          message.type !== "assistant" ||
+          message.time.completed !== undefined ||
+          message.metadata?.councilID !== saved.state.id
+        )
+          continue
+        yield* bus.publish(SessionEvent.Step.Failed, {
+          sessionID,
+          assistantMessageID: message.id,
+          error: {
+            type: "aborted",
+            message: "Совет прерван. Незавершённый ответ можно повторить через /council resume.",
+          },
+        })
+      }
       yield* sessions.switchAgent({ sessionID, agent: saved.original.agent })
       yield* sessions.switchModel({ sessionID, model: saved.original.model })
       yield* sessions.setPermissions({ sessionID, permissions: saved.original.permissions })
@@ -125,7 +138,7 @@ export const Plugin = define({
       editor.update(AGENT, (agent) => {
         agent.name = Agent.Name.make("Совет")
         agent.hidden = true
-        agent.steps = 1
+        agent.steps = undefined
         agent.permissions = [DENY]
         agent.instructions =
           "Обсуждай задачу с другими участниками совета. Не вызывай инструменты, не меняй файлы и не выполняй команды. Следуй указанной роли и этапу."
@@ -134,13 +147,10 @@ export const Plugin = define({
     yield* ctx.session.hook("prompt", (event) =>
       Effect.gen(function* () {
         const current = active.get(event.sessionID)
-        if (current) {
-          if (!current.token || event.metadata?.councilToken !== current.token)
-            return yield* Effect.fail(
-              new Error("Идёт обсуждение совета. Используйте /council stop перед обычным сообщением."),
-            )
-          return
-        }
+        if (current)
+          return yield* Effect.fail(
+            new Error("Идёт обсуждение совета. Используйте /council stop перед обычным сообщением."),
+          )
         if ((yield* read(event.sessionID))?.locked)
           return yield* Effect.fail(
             new Error("Совет был прерван. Сначала /council stop или /council resume восстановит настройки сессии."),
@@ -160,14 +170,11 @@ export const Plugin = define({
         event.tools = {}
         if (
           event.agent !== AGENT ||
-          !current.model ||
-          event.model.providerID !== current.model.providerID ||
-          event.model.id !== current.model.id
+          !current.saved.state.config.participants.some(
+            (member) => member.providerID === event.model.providerID && member.modelID === event.model.id,
+          )
         )
           return yield* Effect.fail(new Error("Настройки модели изменились во время совета; обсуждение остановлено."))
-        if (current.requested)
-          return yield* Effect.fail(new Error("Совет допускает один ответ модели на ход; повторный шаг остановлен."))
-        current.requested = true
       }).pipe(Effect.orDie),
     )
     yield* ctx.session.hook("title", (event) =>
@@ -195,13 +202,19 @@ export const Plugin = define({
 
     const launch = Effect.fn("CouncilPlugin.launch")(function* (sessionID: Session.ID, saved: SavedCouncil) {
       const controller = new AbortController()
-      const current = { saved, controller, requested: false } as {
-        saved: SavedCouncil
-        controller: AbortController
-        token?: string
-        model?: Model.Ref
-        requested: boolean
+      const current = { saved, controller }
+      const messages = yield* sessions.context(sessionID)
+      // Persist native IDs so resume cannot accidentally feed a partial round back to its peers.
+      if (!saved.baseline) {
+        saved.baseline = messages
+          .filter((message) => message.type !== "assistant" || message.agent !== AGENT)
+          .filter((message) => message.metadata?.source !== "council")
+          .map((message) => message.id)
+        yield* write(sessionID, saved)
       }
+      const baselineIDs = new Set(saved.baseline)
+      const baseline = messages.filter((message) => baselineIDs.has(message.id))
+      const session = yield* sessions.get(sessionID)
       active.set(sessionID, current)
       const cleanup = Effect.gen(function* () {
         controller.abort()
@@ -210,71 +223,110 @@ export const Plugin = define({
         yield* write(sessionID, saved)
         active.delete(sessionID)
       })
-      const job = Effect.tryPromise({
+      let pending: Promise<unknown> | undefined
+      let announcedPhase: string | undefined
+      const task = Effect.tryPromise({
         try: async () => {
-          await Council.runCouncil(
-            saved.state.config,
-            saved.state.task,
-            {
-              turn: async (input, signal) => {
-                if (signal?.aborted) throw new Error("Council stopped")
-                await run(idle(sessionID))
-                const model = Model.Ref.make({
-                  providerID: Provider.ID.make(input.participant.providerID),
-                  id: Model.ID.make(input.participant.modelID),
-                })
-                current.model = model
-                current.requested = false
-                current.token = crypto.randomUUID()
-                const before = new Set((await run(sessions.context(sessionID))).map((message) => message.id))
-                await run(sessions.switchAgent({ sessionID, agent: AGENT }))
-                await run(sessions.switchModel({ sessionID, model }))
-                await run(
-                  sessions.prompt({
-                    sessionID,
-                    text: input.prompt,
-                    metadata: {
-                      source: "council",
-                      councilID: saved.state.id,
-                      councilToken: current.token,
-                      phase: input.phase,
-                      round: input.round,
-                      participant: input.participant.name,
-                    },
-                  }),
-                  { signal },
-                )
-                await run(sessions.wait(sessionID), { signal })
-                const replies = (await run(sessions.context(sessionID))).filter(
-                  (message) => message.type === "assistant" && !before.has(message.id),
-                )
-                if (signal?.aborted || replies.length !== 1) throw new Error("Council turn did not finish once")
-                const reply = replies[0]!
-                if (reply.type !== "assistant" || reply.error) throw new Error("Council model failed")
-                const session = await run(sessions.get(sessionID))
-                if (session.outcome !== "succeeded") throw new Error("Council turn interrupted")
-                return reply.content
-                  .filter((part) => part.type === "text")
-                  .map((part) => part.text)
-                  .join("\n")
-                  .trim()
+          pending = (async () => {
+            await run(
+              notice(
+                sessionID,
+                `Совет: ${saved.state.config.participants.length} модели отвечают параллельно.
+${saved.state.task}`,
+              ),
+            )
+            return Council.runCouncil(
+              saved.state.config,
+              saved.state.task,
+              {
+                turn: async (input, signal) => {
+                  if (signal?.aborted) throw new Error("Council stopped")
+                  const phase = `${input.phase}:${input.round}`
+                  if (announcedPhase !== phase) {
+                    announcedPhase = phase
+                    await run(
+                      notice(
+                        sessionID,
+                        input.phase === "proposal"
+                          ? "Раунд 1: независимые ответы всех участников."
+                          : input.phase === "critique"
+                            ? `Обсуждение ${input.round}: участники отвечают на идеи предыдущего раунда.`
+                            : "Ведущий собирает итог обсуждения.",
+                      ),
+                    )
+                  }
+                  const model = Model.Ref.make({
+                    providerID: Provider.ID.make(input.participant.providerID),
+                    id: Model.ID.make(input.participant.modelID),
+                  })
+                  return await run(
+                    streamCouncilTurn({
+                      session,
+                      agent: AGENT,
+                      model,
+                      prompt: input.prompt,
+                      baseline,
+                      metadata: {
+                        source: "council",
+                        councilID: saved.state.id,
+                        councilParallel: true,
+                        phase: input.phase,
+                        round: input.round,
+                        participant: input.participant.name,
+                      },
+                    }),
+                    { signal },
+                  )
+                },
               },
-            },
-            {
-              state: saved.state,
-              signal: controller.signal,
-              onState: async (state) => {
-                saved.state = state
-                await run(write(sessionID, saved))
+              {
+                state: saved.state,
+                signal: controller.signal,
+                onState: async (state) => {
+                  const previous = new Set(
+                    saved.state.turns.map(
+                      (turn) =>
+                        `${turn.phase}:${turn.round}:${turn.participant.providerID}/${turn.participant.modelID}`,
+                    ),
+                  )
+                  const completed = state.turns.filter(
+                    (turn) =>
+                      !previous.has(
+                        `${turn.phase}:${turn.round}:${turn.participant.providerID}/${turn.participant.modelID}`,
+                      ),
+                  )
+                  saved.state = state
+                  await run(write(sessionID, saved))
+                  for (const turn of completed) {
+                    const count = state.turns.filter(
+                      (item) => item.phase === turn.phase && item.round === turn.round,
+                    ).length
+                    await run(
+                      notice(
+                        sessionID,
+                        turn.phase === "synthesis"
+                          ? "Итог готов. /council execute — отдельным действием перейти к выполнению."
+                          : `${turn.participant.name}: ответ готов (${count}/${state.config.participants.length}). ${count < state.config.participants.length ? "Ждёт остальных участников." : "Раунд завершён."}`,
+                      ),
+                    )
+                  }
+                },
               },
-            },
-          )
+            )
+          })()
+          await pending
         },
         catch: () => new Error("Совет остановлен. Состояние сохранено; используйте /council status."),
       }).pipe(
         Effect.catch(() => Effect.void),
-        Effect.ensuring(cleanup.pipe(Effect.orDie)),
+        Effect.ensuring(
+          Effect.promise(async () => {
+            controller.abort()
+            await pending?.catch(() => undefined)
+          }),
+        ),
       )
+      const job = execution.runTask(sessionID, task).pipe(Effect.ensuring(cleanup.pipe(Effect.orDie)))
       yield* FiberMap.run(jobs, sessionID, job, { onlyIfMissing: true })
     })
 
@@ -368,6 +420,18 @@ export const Plugin = define({
                 }
               }
               const available = yield* models.available()
+              if (text !== "resume") {
+                next.state.config.participants = next.state.config.participants.map((member, index) => {
+                  if (!/^Member \d+$/u.test(member.name)) return member
+                  const model = available.find(
+                    (item) => item.providerID === member.providerID && item.id === member.modelID,
+                  )
+                  const name = Array.from((model?.name ?? member.modelID).replace(/[\x00-\x1f\x7f]/gu, ""))
+                    .slice(0, 30)
+                    .join("")
+                  return { ...member, name: `${index + 1}. ${name}` }
+                })
+              }
               for (const member of next.state.config.participants)
                 if (!available.some((model) => model.providerID === member.providerID && model.id === member.modelID))
                   return yield* Effect.fail(

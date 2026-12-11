@@ -700,6 +700,82 @@ async fn terminal_or_new_step_clears_a_completed_assistants_retry() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn parallel_council_answers_stream_and_finish_independently() {
+    let data = data(handler(|_: Req| async { ok(json!({ "data": [] })) }), Options::default());
+    let start = |message, event| {
+        let mut event = durable(
+            "session.step.started",
+            event,
+            1,
+            json!({
+                "sessionID": SESSION, "assistantMessageID": message, "started": 1,
+                "agent": "fork-council", "model": { "providerID": "p", "id": message },
+            }),
+        );
+        event["metadata"] = json!({ "source": "council", "councilParallel": true });
+        event
+    };
+    emit(&data, start("msg_a", "evt_a"));
+    emit(&data, start("msg_b", "evt_b"));
+    for id in ["msg_a", "msg_b"] {
+        assert!(message(&data, SESSION, id)["time"]["completed"].is_null(), "{id} must remain open");
+        emit(
+            &data,
+            durable(
+                "session.text.started",
+                &format!("evt_{id}_text"),
+                2,
+                json!({
+                    "sessionID": SESSION, "assistantMessageID": id, "ordinal": 0,
+                }),
+            ),
+        );
+        emit(
+            &data,
+            durable(
+                "session.text.delta",
+                &format!("evt_{id}_delta"),
+                2,
+                json!({
+                    "sessionID": SESSION, "assistantMessageID": id, "ordinal": 0, "delta": id,
+                }),
+            ),
+        );
+    }
+    let finish = |id, event, created| {
+        durable(
+            "session.step.ended",
+            event,
+            created,
+            json!({
+                "sessionID": SESSION, "assistantMessageID": id, "finish": "stop", "cost": 0,
+                "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+            }),
+        )
+    };
+    // The later-started member finishes first; the other member keeps streaming.
+    emit(&data, finish("msg_b", "evt_b_done", 3));
+    assert_eq!(message(&data, SESSION, "msg_b")["time"]["completed"], 3);
+    assert!(message(&data, SESSION, "msg_a")["time"]["completed"].is_null());
+    emit(
+        &data,
+        durable(
+            "session.text.delta",
+            "evt_a_continued",
+            4,
+            json!({
+                "sessionID": SESSION, "assistantMessageID": "msg_a", "ordinal": 0, "delta": " continued",
+            }),
+        ),
+    );
+    assert_eq!(message(&data, SESSION, "msg_a")["content"][0]["text"], "msg_a continued");
+    assert_eq!(message(&data, SESSION, "msg_b")["content"][0]["text"], "msg_b");
+    emit(&data, finish("msg_a", "evt_a_done", 5));
+    assert_eq!(message(&data, SESSION, "msg_a")["time"]["completed"], 5);
+    assert_eq!(message(&data, SESSION, "msg_b")["time"]["completed"], 3);
+}
+
+#[tokio::test(flavor = "local")]
 async fn adds_running_sessions_created_while_disconnected_to_their_family() {
     let mut root = session(0);
     root["id"] = "ses_root".into();
