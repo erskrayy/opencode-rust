@@ -189,3 +189,21 @@ test("an empty assistant response stops the team instead of inventing consensus"
   expect(result.plan).toBeUndefined()
   expect(calls).toBe(1)
 })
+
+test("native Council mode supplies a per-run team and treats command words as tasks", async () => {
+  const { parseCouncilRun } = await import("../src/council")
+  const team = { ...config(), synthesizer: 0 }
+  expect(parseCouncilRun(`run ${JSON.stringify({ config: team, task: "execute" })}`)).toEqual({
+    config: team,
+    task: "execute",
+  })
+  expect(parseCouncilRun("status")).toBeUndefined()
+  expect(parseCouncilRun("run the existing checks")).toBeUndefined()
+  for (const payload of [
+    "{",
+    JSON.stringify({ config: team, task: "" }),
+    JSON.stringify({ config: team, task: "ok", apiKey: "secret" }),
+  ]) {
+    expect(() => parseCouncilRun(`run ${payload}`)).toThrow()
+  }
+})

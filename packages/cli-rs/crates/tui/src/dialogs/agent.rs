@@ -6,7 +6,7 @@ use crate::prelude::*;
 pub fn show(local: &Rc<Local>) {
     local.dialogs.replace(
         bind!(local, |local, cx| {
-            let options = local
+            let mut options: Vec<_> = local
                 .agents()
                 .into_iter()
                 .map(|agent| {
@@ -17,11 +17,18 @@ pub fn show(local: &Rc<Local>) {
                     }
                 })
                 .collect();
-            let mut props = SelectProps::new("Select agent", options);
+            options.insert(0, SelectOption::new("Council — choose participants", "__council".to_owned())
+                .description("Separate discussion mode: 2–4 models, then a final plan"));
+            let mut props = SelectProps::new("Select mode / agent", options);
             props.search_in_title = true;
             props.title_placeholder = Some("Search agents".to_owned());
-            props.current = local.agent().map(|agent| agent.id.0);
+            props.current = if local.council().is_some() { Some("__council".into()) } else { local.agent().map(|agent| agent.id.0) };
             props.on_select = Some(Rc::new(bind!(local, |local, option: &SelectOption<String>| {
+                if option.value == "__council" {
+                    super::council::show(&local);
+                    return;
+                }
+                local.set_council(None);
                 local.set_agent(&option.value);
                 local.dialogs.clear();
             })));

@@ -333,9 +333,13 @@ export const Plugin = define({
                   return yield* Effect.fail(new Error("Нет прерванного обсуждения для продолжения."))
                 next = saved
               } else {
-                const raw = yield* fs.readFileStringSafe(path.join(global.config, "council.json"))
+                const run = yield* Effect.try({
+                  try: () => Council.parseCouncilRun(text),
+                  catch: () => new Error("Некорректная задача или состав совета. Выберите 2–4 разные модели."),
+                })
+                const raw = run ? undefined : yield* fs.readFileStringSafe(path.join(global.config, "council.json"))
                 const config = yield* Effect.try({
-                  try: () => Council.validateCouncilConfig(JSON.parse(raw ?? "null")),
+                  try: () => run?.config ?? Council.validateCouncilConfig(JSON.parse(raw ?? "null")),
                   catch: () =>
                     new Error(
                       "Настройте council.json в каталоге конфигурации форка: 2–4 модели, synthesizer, rounds и maxTurns. Ключи API здесь не нужны.",
@@ -354,7 +358,7 @@ export const Plugin = define({
                     version: 1,
                     id: `council_${crypto.randomUUID()}`,
                     config,
-                    task: text,
+                    task: run?.task ?? text,
                     status: "running",
                     turns: [],
                   }),

@@ -103,8 +103,15 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         return false;
     }
     let head = slash_head(&text);
-    let command =
+    let mut command =
         head.as_ref().filter(|(name, _)| catalog.commands.iter().any(|command| command.name == *name)).cloned();
+
+    if mode == Mode::Normal && command.is_none() && !text.trim().is_empty() {
+        if let Some(config) = tui.local.council() {
+            command =
+                Some(("council".to_owned(), format!("run {}", serde_json::json!({"config": config, "task": text}))));
+        }
+    }
 
     // Kept files still being read again go once they are read (`await readKeptAttachments`).
     if let Some((_, waiting)) = prompt.kept.borrow_mut().as_mut() {
@@ -330,6 +337,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
     }
 
     if created {
+        tui.local.council_created(&target);
         prompt.staging.finish(prompt);
         // Navigating replaces this prompt, so it runs after the key that submitted; not once creation failed.
         tui.app.defer(bind!(tui, |tui, _| {

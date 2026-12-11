@@ -32,3 +32,5 @@ This verifies the real backend/session/command integration with mocked providers
 Configuration and turn-budget validation are covered separately by council unit tests. An explicit execute fixture acknowledges the plan without editing files; the separate vertical compatibility harness covers actual tool-driven file modification and session restart.
 
 The first integration run also exposed an upstream normalization issue: `apiKey: false` was coerced to `undefined` before model discovery. `AISDKNative` now preserves the documented disabled-auth value; its regression test covers both compatible protocol packages and JSON overlay validity.
+
+Native mode verification on 2026-12-11 used the built release binary in a PTY inside the same isolated network namespace. The actual picker selected two models and a leader without model requests; ordinary composer text produced A → B → A → B → A. Restarting the TUI restored Council mode, and choosing Build persisted the return to normal chat. This was an additional manual PTY check; the command harness above now exercises the strict per-run config/task envelope used by the composer.

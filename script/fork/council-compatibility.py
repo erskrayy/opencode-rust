@@ -288,7 +288,10 @@ def main():
         request("POST", route + "/command", {"name": "council", "text": "help"})
         request("POST", route + "/command", {"name": "council", "text": "status"})
         result["prestart_notices_no_model_calls"] = not captures
-        request("POST", route + "/command", {"name": "council", "text": "Discuss a safe change to fixture.txt. Do not execute it."})
+        request("POST", route + "/command", {"name": "council", "text": "run " + json.dumps({
+            "config": json.loads((config_directory / "council.json").read_text()),
+            "task": "Discuss a safe change to fixture.txt. Do not execute it.",
+        })})
         wait_captures(1)
         wait_paused(1)
         request("POST", route + "/command", {"name": "council", "text": "status"})

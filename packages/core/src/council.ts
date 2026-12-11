@@ -104,6 +104,15 @@ export function validateCouncilConfig(value: unknown): CouncilConfig {
   return { version: 1, participants, synthesizer: input.synthesizer, rounds: input.rounds, maxTurns: input.maxTurns }
 }
 
+/** Native composer transport; config stays local to this run, never overwrites global defaults. */
+export function parseCouncilRun(text: string): { config: CouncilConfig; task: string } | undefined {
+  if (!text.startsWith("run {")) return undefined
+  const input = object(JSON.parse(text.slice(4)))
+  keys(input, ["config", "task"])
+  if (typeof input.task !== "string" || !input.task.trim() || input.task.length > 128_000) return invalid()
+  return { config: validateCouncilConfig(input.config), task: input.task.trim() }
+}
+
 function schedule(config: CouncilConfig): Omit<CouncilTurn, "text">[] {
   return [
     ...config.participants.map((member) => ({ phase: "proposal" as const, round: 0, participant: member })),

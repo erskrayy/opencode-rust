@@ -858,7 +858,16 @@ impl Inner {
         };
         let display = match mode {
             Mode::Shell => Display { agent: Some("Shell".into()), ..display },
-            Mode::Normal => display,
+            Mode::Normal => match tui.local.council() {
+                Some(config) => Display {
+                    agent: Some(format!("Council · {} models", config["participants"].as_array().map_or(0, Vec::len))),
+                    model: "proposals → critique → plan".into(),
+                    provider: String::new(),
+                    variant: None,
+                    ..display
+                },
+                None => display,
+            },
         };
         // Tinting produces an opaque border, even when the source token has alpha.
         let border =

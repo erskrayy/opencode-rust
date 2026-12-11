@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod automations;
+pub mod council;
 pub mod debug;
 pub mod error_details;
 pub mod execute;

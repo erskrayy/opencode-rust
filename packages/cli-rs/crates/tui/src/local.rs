@@ -109,6 +109,7 @@ struct State {
     ready: bool,
     agent: Option<String>,
     agent_drafts: HashMap<String, Option<String>>,
+    council: HashMap<String, Option<serde_json::Value>>,
     new_session: HashMap<String, Model>,
     selections: HashMap<String, HashMap<String, Selection>>,
     /// Per session: the agent and selection key a submit committed, until the session reports them
@@ -494,6 +495,47 @@ impl Local {
         self.model_index().is_some_and(|index| index.contains(&model.provider_id, &model.model_id))
     }
 
+    pub fn council(&self) -> Option<serde_json::Value> {
+        let key = self.route().map(|route| route.id().0.clone()).unwrap_or_default();
+        if let Some(value) = self.state.borrow().council.get(&key) {
+            return value.clone();
+        }
+        if key.is_empty() {
+            return None;
+        }
+        let value = self.storage.as_ref()?.load(&format!("council_{key}"), &serde_json::json!({})).ok()?;
+        let config = value.get("config").filter(|config| config.is_object()).cloned();
+        self.state.borrow_mut().council.insert(key, config.clone());
+        config
+    }
+
+    pub fn set_council(&self, config: Option<serde_json::Value>) {
+        let key = self.route().map(|route| route.id().0.clone()).unwrap_or_default();
+        self.save_council(key, config);
+        self.notify();
+    }
+
+    pub fn council_created(&self, session: &SessionID) {
+        let config = self.state.borrow_mut().council.remove("").flatten();
+        self.save_council(session.0.clone(), config);
+    }
+
+    fn save_council(&self, key: String, config: Option<serde_json::Value>) {
+        self.state.borrow_mut().council.insert(key.clone(), config.clone());
+        if key.is_empty() {
+            return;
+        }
+        if let (Some(writer), Some(storage)) = (&self.writer, self.storage.clone()) {
+            let _ = writer.send(Box::new(move || {
+                if let Err(error) = storage.update(&format!("council_{key}"), &serde_json::json!({}), |value| {
+                    *value = serde_json::json!({"config": config});
+                }) {
+                    log::warn!("Council preferences: {error}");
+                }
+            }));
+        }
+    }
+
     pub fn agents(&self) -> Vec<AgentInfo> {
         self.catalog(|data| listed(data).cloned().collect())
     }
@@ -554,6 +596,9 @@ impl Local {
     }
 
     pub fn move_agent(&self, direction: i64) {
+        if self.council().is_some() {
+            self.set_council(None);
+        }
         let agents = self.agents();
         let Some(current) = self.agent() else { return };
         let index = agents.iter().position(|agent| agent.id == current.id);
