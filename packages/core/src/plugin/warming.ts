@@ -43,6 +43,8 @@ export const Plugin = define({
     const config = yield* Config.Service
     // A model's or provider's `cache.warming` overrides the top-level `warming`.
     const decide = Effect.fn("WarmingPlugin.decide")(function* (event: SessionHooks["context"]) {
+      // Council turns have an explicit request budget; never schedule keep-alive model calls for them.
+      if (event.agent === "fork-council") return Decision.Off()
       // Warming must never fail the request it hooks, so an unreadable catalog falls back to the top-level setting.
       const cache = (yield* resolveModel(ctx, event).pipe(Effect.orElseSucceed(() => undefined)))?.settings?.cache
       const local = cache?.warming === undefined ? undefined : Option.getOrUndefined(decodeWarming(cache.warming))

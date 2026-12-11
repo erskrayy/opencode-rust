@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { compileProfile, validateProfile, type Profile, type SecretRef } from "../../packages/core/src/config/profiles"
 import { activate, list, save } from "./store"
+import { CouncilUsageError, handleCouncil } from "./council"
 
 class UsageError extends Error {}
 
@@ -20,9 +21,12 @@ const help = `opencode-fork — Rust TUI with an isolated OpenCode backend
   opencode-fork profile list              List profiles and exact model IDs
   opencode-fork profile use ID MODEL      Select a model for the next launch
   opencode-fork profile import FILE ID    Import only one provider, preserving its adapter
+  opencode-fork council setup            Choose models for a discussion team
+  opencode-fork council show             Show the team and logical turn limit
   opencode-fork --help                    Show this help
 
 In a session, use /models to switch models between turns, /connect for native logins.
+Use /council TASK to discuss, then /council execute to implement the final plan.
 Adding a profile makes no network requests. API keys are referenced by env/file, never CLI arguments.
 `
 
@@ -99,6 +103,10 @@ async function importProvider(file: string, id: string) {
 }
 
 async function main(args: string[]) {
+  if (args[0] === "council") {
+    await handleCouncil(args.slice(1), directory)
+    return
+  }
   if (args[0] === "--help" || args[0] === "-h") {
     console.log(help)
     return
@@ -208,7 +216,7 @@ try {
 } catch (error) {
   // Config/schema errors may contain credential values: do not print arbitrary error causes.
   console.error(
-    error instanceof UsageError
+    error instanceof UsageError || error instanceof CouncilUsageError
       ? error.message
       : "Command failed. Check profile fields, secret references and file permissions. Use --help for usage.",
   )

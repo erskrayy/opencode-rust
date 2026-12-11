@@ -1,4 +1,4 @@
-> **Fork CLI preview:** [Rust CLI setup, API profiles and isolation](README.fork.md). Based on OpenCode v2.5.1; remote API compatibility is not yet live verified. The upstream documentation follows below.
+> **Fork CLI preview:** [Multi-model council, Rust CLI and API profiles](README.fork.md). Based on OpenCode v2.5.1; remote API compatibility is not yet live verified. The upstream documentation follows below.
 
 <p align="center">
   <a href="https://opencode.ai">

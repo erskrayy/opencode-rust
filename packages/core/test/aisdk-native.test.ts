@@ -22,6 +22,21 @@ function map(
 }
 
 describe("AISDKNative", () => {
+  test("preserves explicit disabled API-key auth for native compatible profiles", () => {
+    for (const packageName of [
+      "@opencode/ai/providers/openai-compatible",
+      "@opencode/ai/providers/openai-compatible/responses",
+    ]) {
+      const target = { package: packageName, settings: { apiKey: false, baseURL: "http://localhost:1234/proxy/v1" } }
+      AISDKNative.rewrite(target, {
+        builtins: Provider.builtinPackages,
+        specifier: packageName,
+        providerID: "anonymous",
+      })
+      expect(target.settings.apiKey).toBe(false)
+      expect(() => Provider.mergeOverlay(target.settings, {})).not.toThrow()
+    }
+  })
   test.each([
     { specifier: "aisdk:constructor", providerID: "test-provider" },
     { specifier: "aisdk:toString", providerID: "test-provider" },

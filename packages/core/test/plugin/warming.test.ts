@@ -91,9 +91,9 @@ const run = Effect.fnUntraced(function* (
       Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
     ),
   )
-  const hook = (name: string) => {
+  const hook = (name: string, agent = context.agent) => {
     const callback = hooks.get(name)
-    return callback ? callback({ ...context }) : Effect.die(`warming plugin did not register a ${name} hook`)
+    return callback ? callback({ ...context, agent }) : Effect.die(`warming plugin did not register a ${name} hook`)
   }
   const durable = { aggregateID: sessionID, seq: Event.Seq.make(0), version: Event.Version.make(1) }
   const emit = (event: Effect.Effect<void>) => event.pipe(Effect.andThen(Effect.yieldNow))
@@ -126,11 +126,24 @@ const run = Effect.fnUntraced(function* (
   )
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
+  const councilTurn = hook("context", Agent.ID.make("fork-council")).pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
-  return { warms, send, end, compact, compactionFailed, remove, turn, at }
+  return { warms, send, end, compact, compactionFailed, remove, turn, councilTurn, at }
 })
 
 describe("WarmingPlugin interval", () => {
+  it.effect("council turns cancel existing warming and never schedule paid keep-alives", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" })
+      yield* warming.turn
+      yield* warming.at(4.5)
+      expect(warming.warms).toEqual([4.5])
+      yield* warming.councilTurn
+      for (const minutes of [9, 14, 30]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4.5])
+    }),
+  )
+
   it.effect("warms at 90% of the model's cache.ttl by default", () =>
     Effect.gen(function* () {
       const warming = yield* run(true, { ttl: "5m" })
